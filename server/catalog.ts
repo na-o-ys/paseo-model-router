@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { execCommand, type PluginHandlerContext } from "@getpaseo/plugin/server";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 import type { OpenRouterWeeklyLimitSettings } from "../shared/settings";
@@ -369,6 +369,172 @@ interface RawConfigProvider {
   shownModels?: string[];
 }
 
+const MANUAL_USAGE_STALE_MS = 15 * 60 * 1000;
+const MANUAL_USAGE_AUTO_COOLDOWN_MS = 5 * 60 * 1000;
+const MANUAL_USAGE_FORCE_COOLDOWN_MS = 30 * 1000;
+const SELF_MANAGED_USAGE_SOURCES = new Set(["openrouter", "zai-coding-plan"]);
+
+let lastManualUsageCheckAt = 0;
+let pendingManualUsageRefresh: Promise<boolean> | null = null;
+
+interface CliUsageReportEntry {
+  id?: string;
+  sourceId?: string;
+  fetchedAt?: string | null;
+  refresh?: string;
+  report?: {
+    status?: string;
+  };
+}
+
+function buildCliEnv(): NodeJS.ProcessEnv {
+  const home = homedir();
+  const extraPaths = [
+    path.join(home, ".nodenv", "shims"),
+    path.join(home, ".nodenv", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    path.join(home, ".local", "bin"),
+  ];
+  const existing = process.env.PATH ?? "";
+  const parts = [...extraPaths, ...existing.split(path.delimiter).filter(Boolean)];
+  return {
+    ...process.env,
+    PATH: [...new Set(parts)].join(path.delimiter),
+  };
+}
+
+function shouldCheckManualUsage(
+  baseProviders: readonly RegisteredProviderInfo[],
+  usageProviders: ReadonlyArray<{
+    providerId: string;
+    status: string;
+    fetchedAt?: string | null;
+    nextRefreshAt?: string | null;
+    windows?: readonly unknown[];
+    error?: string | null;
+  }>,
+  refreshHealth: boolean,
+  nowMs: number,
+): boolean {
+  const readyBaseProviders = new Set(
+    baseProviders
+      .filter((p) => p.enabled && (p.status === "ready" || p.status === "available"))
+      .map((p) => p.baseProvider.toLowerCase()),
+  );
+  if (readyBaseProviders.size === 0) return false;
+
+  const bySource = new Map<string, typeof usageProviders[number][]>();
+  for (const item of usageProviders) {
+    const key = item.providerId.toLowerCase();
+    if (SELF_MANAGED_USAGE_SOURCES.has(key)) continue;
+    const list = bySource.get(key) ?? [];
+    list.push(item);
+    bySource.set(key, list);
+  }
+
+  for (const base of readyBaseProviders) {
+    if (SELF_MANAGED_USAGE_SOURCES.has(base)) continue;
+    const entries = bySource.get(base);
+    // Some Paseo versions omit `not_fetched` manual-refresh sources from listUsage().
+    if (!entries || entries.length === 0) {
+      if (base === "antigravity" || base === "claude" || base === "codex" || base === "copilot") {
+        return true;
+      }
+      continue;
+    }
+
+    for (const item of entries) {
+      if (item.status === "not_fetched") return true;
+      if (
+        item.status === "unavailable" &&
+        (item.windows?.length ?? 0) === 0 &&
+        (!item.fetchedAt || /not fetched/i.test(item.error ?? ""))
+      ) {
+        return true;
+      }
+      // Manual-refresh usage sources (e.g. Antigravity) report nextRefreshAt === null and go stale unless refreshed.
+      if ("nextRefreshAt" in item && item.nextRefreshAt === null) {
+        if (refreshHealth) return true;
+        const fetchedMs = item.fetchedAt ? Date.parse(item.fetchedAt) : NaN;
+        if (!Number.isFinite(fetchedMs) || nowMs - fetchedMs > MANUAL_USAGE_STALE_MS) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+async function refreshManualUsageViaCli(
+  baseProviders: readonly RegisteredProviderInfo[],
+  refreshHealth: boolean,
+): Promise<boolean> {
+  const nowMs = Date.now();
+  const cooldownMs = refreshHealth ? MANUAL_USAGE_FORCE_COOLDOWN_MS : MANUAL_USAGE_AUTO_COOLDOWN_MS;
+  if (nowMs - lastManualUsageCheckAt < cooldownMs) {
+    return false;
+  }
+
+  if (pendingManualUsageRefresh) {
+    return pendingManualUsageRefresh;
+  }
+
+  const readyBaseProviders = new Set(
+    baseProviders
+      .filter((p) => p.enabled && (p.status === "ready" || p.status === "available"))
+      .map((p) => p.baseProvider.toLowerCase()),
+  );
+
+  const run = (async (): Promise<boolean> => {
+    lastManualUsageCheckAt = Date.now();
+    const env = buildCliEnv();
+    const homeArgs = process.env.PASEO_HOME ? ["--home", process.env.PASEO_HOME] : [];
+
+    try {
+      const { stdout } = await execCommand("paseo", [...homeArgs, "usage", "--json"], {
+        timeout: 5_000,
+        env,
+      });
+      const reports = JSON.parse(stdout) as CliUsageReportEntry[];
+      if (!Array.isArray(reports)) return false;
+
+      const toRefresh = reports.filter((entry) => {
+        if (!entry.id || !entry.sourceId) return false;
+        const src = entry.sourceId.toLowerCase();
+        if (SELF_MANAGED_USAGE_SOURCES.has(src)) return false;
+        if (!readyBaseProviders.has(src)) return false;
+        if (entry.refresh !== "manual" && entry.report?.status !== "not_fetched") return false;
+        if (entry.report?.status === "not_fetched") return true;
+        if (refreshHealth) return true;
+        const fetchedMs = entry.fetchedAt ? Date.parse(entry.fetchedAt) : NaN;
+        return !Number.isFinite(fetchedMs) || Date.now() - fetchedMs > MANUAL_USAGE_STALE_MS;
+      });
+
+      if (toRefresh.length === 0) return false;
+
+      const results = await Promise.allSettled(
+        toRefresh.map((entry) =>
+          execCommand(
+            "paseo",
+            [...homeArgs, "usage", "inspect", entry.id!, "--refresh", "--json"],
+            { timeout: 10_000, env },
+          ),
+        ),
+      );
+      return results.some((r) => r.status === "fulfilled");
+    } catch {
+      return false;
+    } finally {
+      pendingManualUsageRefresh = null;
+    }
+  })();
+
+  pendingManualUsageRefresh = run;
+  return run;
+}
+
 export async function fetchLiveCatalog(options: {
   paseo: PaseoApi;
   cwd?: string;
@@ -391,7 +557,7 @@ export async function fetchLiveCatalog(options: {
     openRouterWeeklyLimit,
   } = options;
 
-  const [snapshotRes, configRes, usageRes] = await Promise.all([
+  let [snapshotRes, configRes, usageRes] = await Promise.all([
     paseo.providers.snapshot(cwd ? { cwd } : undefined),
     paseo.config.get().catch(() => null),
     paseo.providers.listUsage().catch(() => null),
@@ -440,6 +606,20 @@ export async function fetchLiveCatalog(options: {
       defaultModeId: entry.defaultModeId ?? null,
     };
   });
+
+  // Auto-refresh manual-refresh usage sources (such as Antigravity) when unfetched or stale.
+  if (
+    probeExternalHealth &&
+    shouldCheckManualUsage(baseProviders, usageRes?.providers ?? [], refreshHealth, Date.now())
+  ) {
+    const refreshed = await refreshManualUsageViaCli(baseProviders, refreshHealth);
+    if (refreshed) {
+      const nextUsage = await paseo.providers.listUsage().catch(() => null);
+      if (nextUsage) {
+        usageRes = nextUsage;
+      }
+    }
+  }
 
   // Read local non-secret account email identifiers for providers that have multiple accounts or locator env.
   const detectedEmails = new Map<string, string>();

@@ -51,7 +51,7 @@ export interface AccountUsageSnapshot {
   sourceId: string;
   displayName: string;
   accountLabel?: string;
-  status: "available" | "unavailable" | "error";
+  status: "available" | "unavailable" | "error" | "not_fetched";
   planLabel?: string | null;
   windows: UsageWindowSnapshot[];
   balances: Array<{

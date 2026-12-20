@@ -449,4 +449,127 @@ describe("evaluateSwitchSuggestion and handleAgentTurnAfter", () => {
     assert.equal(cleared, null);
     assert.equal(writtenPatches[0]?.[ROUTER_SUGGESTION_METADATA_KEY], null);
   });
+
+  it("does NOT suggest switching to itself when refresh() returns { agent: { model } } and model is over-pace", async () => {
+    const settings = routingSettingsSchema.parse({
+      enabled: true,
+      defaultCategory: "work",
+      overtakeMode: "main",
+      probeExternalHealth: false,
+      categories: [{ name: "work", models: ["model-a"], useFallback: false }],
+      fallback: [],
+      workspaceRules: [],
+    });
+
+    const fakePaseo = {
+      providers: {
+        snapshot: async () => ({
+          entries: [
+            {
+              provider: "prov-a",
+              label: "Provider A",
+              enabled: true,
+              status: "ready",
+              models: [{ id: "model-a", label: "Model A" }],
+            },
+          ],
+        }),
+        listUsage: async () => ({
+          fetchedAt: new Date().toISOString(),
+          providers: [
+            {
+              providerId: "prov-a",
+              displayName: "Provider A",
+              status: "available",
+              windows: [
+                {
+                  id: "weekly",
+                  label: "Weekly",
+                  remainingPct: 50,
+                  resetsAt: new Date(Date.now() + 6 * 24 * 3600 * 1000).toISOString(),
+                  durationSeconds: 7 * 24 * 3600,
+                },
+              ],
+              balances: [],
+            },
+          ],
+        }),
+      },
+      config: {
+        get: async () => ({ requestId: "r1", config: { providers: {} } }),
+      },
+      workspaces: {
+        ref: () => ({ refresh: async () => null }),
+      },
+      agents: {
+        ref: () => ({
+          // Real PaseoAgentRefetchResult shape: { agent: { model }, project }
+          refresh: async () => ({ agent: { id: "ag-2", model: "model-a" }, project: null }),
+          setMetadata: async () => {},
+        }),
+      },
+    } as unknown as PaseoApi;
+
+    const suggestion = await handleAgentTurnAfter({
+      agent: {
+        id: "ag-2",
+        workspaceId: null,
+        provider: "prov-a",
+        cwd: "/tmp",
+        background: false,
+        metadata: { [ROUTER_METADATA_KEY]: { mode: "category", category: "work" } },
+      },
+      outcome: { kind: "completed" },
+      paseo: fakePaseo,
+      settingsHandle: makeFakeSettings(settings),
+      healthChecker: new ExternalHealthChecker(),
+    });
+
+    assert.equal(suggestion, null);
+
+    // Guard when currentModel is null or provider-prefixed on the same provider
+    const overPaceDecision = {
+      status: "routed" as const,
+      category: "work",
+      categorySource: "adhoc" as const,
+      selected: {
+        providerId: "prov-a",
+        baseProvider: "prov-a",
+        providerLabel: "Provider A",
+        modelId: "model-a",
+        modelName: "Model A",
+        modeIds: [],
+        thinkingOptionIds: [],
+      },
+      reason: "over-pace",
+      evaluations: [
+        {
+          requestedModel: "model-a",
+          tier: "main" as const,
+          providerId: "prov-a",
+          modelId: "model-a",
+          eligible: true,
+          hasWeeklyWindow: true,
+          hasPaceHeadroom: false,
+          reason: "Weekly 50% left < 85% week left (over-pace)",
+        },
+      ],
+    };
+    assert.equal(
+      evaluateSwitchSuggestion({
+        decision: overPaceDecision,
+        currentProvider: "prov-a",
+        currentModel: null,
+      }),
+      null,
+    );
+    assert.equal(
+      evaluateSwitchSuggestion({
+        decision: overPaceDecision,
+        currentProvider: "prov-a",
+        currentModel: "prov-a/model-a",
+      }),
+      null,
+    );
+  });
 });

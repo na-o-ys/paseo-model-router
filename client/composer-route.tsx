@@ -567,10 +567,21 @@ function RoutedInfoPopover({ theme, agentId }: PluginComposerPillPopoverProps) {
         return;
       }
       const curProv = currentProvider ?? composer.agent.provider ?? "";
-      const curMod = composer.agent.model ?? "";
+      const rawCurMod =
+        composer.agent.model ??
+        (decision?.selectedProvider?.toLowerCase() === curProv.toLowerCase()
+          ? decision?.selectedModel
+          : undefined) ??
+        "";
+      const curPrefix = curProv ? `${curProv.toLowerCase()}/` : "";
+      const curMod =
+        curPrefix && rawCurMod.toLowerCase().startsWith(curPrefix)
+          ? rawCurMod.slice(curPrefix.length)
+          : rawCurMod;
       const sameProvider = curProv.toLowerCase() === res.selected.providerId.toLowerCase();
-      const sameModel = curMod.toLowerCase() === res.selected.modelId.toLowerCase();
-      if (sameProvider && sameModel) {
+      const sameModel =
+        Boolean(curMod) && curMod.toLowerCase() === res.selected.modelId.toLowerCase();
+      if (sameProvider && (sameModel || !curMod)) {
         await composer.setMetadata({ [ROUTER_SUGGESTION_METADATA_KEY]: null });
         toast.show("Current model is already optimal", { variant: "success" });
         return;

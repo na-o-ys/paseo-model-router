@@ -324,11 +324,18 @@ export function evaluateSwitchSuggestion(options: {
   if (!selected) return null;
 
   const sameProvider = selected.providerId.toLowerCase() === currentProvider.toLowerCase();
+  const normalizedCurrentModel = (() => {
+    const raw = currentModel?.trim();
+    if (!raw) return null;
+    const prefix = `${currentProvider.toLowerCase()}/`;
+    return raw.toLowerCase().startsWith(prefix) ? raw.slice(prefix.length) : raw;
+  })();
   const sameModel =
-    Boolean(currentModel) && selected.modelId.toLowerCase() === currentModel!.toLowerCase();
+    Boolean(normalizedCurrentModel) &&
+    selected.modelId.toLowerCase() === normalizedCurrentModel!.toLowerCase();
 
-  // Already running on the optimal target -> no suggestion needed (clears any stale red dot).
-  if (sameProvider && sameModel) {
+  // Already running on the optimal target (or same provider with unknown current model) -> no suggestion needed.
+  if (sameProvider && (sameModel || !normalizedCurrentModel)) {
     return null;
   }
 
@@ -336,7 +343,8 @@ export function evaluateSwitchSuggestion(options: {
   const currentEval = decision.evaluations.find(
     (e) =>
       e.providerId?.toLowerCase() === currentProvider.toLowerCase() &&
-      (!currentModel || e.modelId?.toLowerCase() === currentModel.toLowerCase()),
+      (!normalizedCurrentModel ||
+        e.modelId?.toLowerCase() === normalizedCurrentModel.toLowerCase()),
   );
 
   const currentExhausted = Boolean(currentEval && !currentEval.eligible);
@@ -446,21 +454,33 @@ export async function handleAgentTurnAfter(options: {
     workspace,
   });
 
-  // Read current live model from Paseo agent snapshot (provider is on agent, model is on refreshed snapshot).
+  // Read current live model from Paseo agent snapshot.
+  // PaseoAgentHandle.refresh() resolves to { agent: PaseoAgent, project } (PaseoAgentRefetchResult).
   let currentModel: string | null = null;
   try {
     const refreshed = await paseo.agents.ref(agent.id).refresh();
-    const rawAgent = (refreshed as unknown as { model?: string | null; config?: { model?: string | null } } | null);
-    currentModel = rawAgent?.model ?? rawAgent?.config?.model ?? null;
+    const raw = refreshed as unknown as {
+      agent?: { model?: string | null; config?: { model?: string | null } } | null;
+      model?: string | null;
+      config?: { model?: string | null };
+    } | null;
+    currentModel =
+      raw?.agent?.model ?? raw?.agent?.config?.model ?? raw?.model ?? raw?.config?.model ?? null;
   } catch {
-    // Fallback to recorded routed model if refresh fails.
-    if (
-      existingDecisionRaw &&
-      typeof existingDecisionRaw === "object" &&
-      !Array.isArray(existingDecisionRaw) &&
-      typeof (existingDecisionRaw as Record<string, unknown>).selectedModel === "string"
-    ) {
-      currentModel = (existingDecisionRaw as Record<string, unknown>).selectedModel as string;
+    // Fallback to recorded routed model below.
+  }
+
+  if (
+    !currentModel &&
+    existingDecisionRaw &&
+    typeof existingDecisionRaw === "object" &&
+    !Array.isArray(existingDecisionRaw)
+  ) {
+    const rec = existingDecisionRaw as Record<string, unknown>;
+    const recProvider = typeof rec.selectedProvider === "string" ? rec.selectedProvider : null;
+    const recModel = typeof rec.selectedModel === "string" ? rec.selectedModel : null;
+    if (recModel && (!recProvider || recProvider.toLowerCase() === agent.provider.toLowerCase())) {
+      currentModel = recModel;
     }
   }
 

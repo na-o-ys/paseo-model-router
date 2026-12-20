@@ -113,6 +113,19 @@ function evaluateUsage(
     };
   }
 
+  if (
+    usage.status === "not_fetched" ||
+    (usage.status === "unavailable" &&
+      usage.windows.length === 0 &&
+      /not fetched/i.test(usage.error ?? ""))
+  ) {
+    return {
+      eligible: true,
+      hasWeeklyWindow: false,
+      reason: "usage not fetched yet (eligible)",
+    };
+  }
+
   if (usage.status === "unavailable" || usage.status === "error") {
     return {
       eligible: false,
