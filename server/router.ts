@@ -1,4 +1,9 @@
-import { FALLBACK_TOKEN, type CategoryRule, type RoutingSettings } from "../shared/settings";
+import {
+  FALLBACK_TOKEN,
+  resolveOvertakeMode,
+  type CategoryRule,
+  type RoutingSettings,
+} from "../shared/settings";
 import type {
   AccountUsageSnapshot,
   CandidateEvaluation,
@@ -151,6 +156,7 @@ function evaluateUsage(
         remainingWeekPct: number;
         hoursUntilReset: number;
         hasPaceHeadroom: boolean;
+        isDrainWindow: boolean;
         burnUrgency: number;
         paceMargin: number;
       }
@@ -167,6 +173,7 @@ function evaluateUsage(
 
     let hoursUntilReset = durationSec / 3600;
     let remainingWeekPct = 50;
+    let hasKnownReset = false;
 
     if (window.resetsAt) {
       const parsed = Date.parse(window.resetsAt);
@@ -174,6 +181,7 @@ function evaluateUsage(
         const msUntilReset = Math.max(0, parsed - nowMs);
         hoursUntilReset = msUntilReset / 3_600_000;
         remainingWeekPct = Math.min(100, Math.max(0, (msUntilReset / (durationSec * 1000)) * 100));
+        hasKnownReset = true;
       }
     } else if (remainingPct >= 100) {
       // Untouched window (e.g. 0% used, reset timer not started yet).
@@ -182,8 +190,13 @@ function evaluateUsage(
     }
 
     const paceMargin = remainingPct - remainingWeekPct;
-    const hasPaceHeadroom = remainingPct >= 100 || paceMargin >= settings.paceBufferPct;
-    const burnUrgency = remainingPct / Math.max(hoursUntilReset, MIN_HOURS_FOR_URGENCY);
+    const isDrainWindow =
+      hasKnownReset && settings.drainHours > 0 && hoursUntilReset <= settings.drainHours;
+    const hasPaceHeadroom =
+      remainingPct >= 100 || paceMargin >= settings.paceBufferPct || isDrainWindow;
+    const burnUrgency =
+      remainingPct /
+      Math.pow(Math.max(hoursUntilReset, MIN_HOURS_FOR_URGENCY), settings.deadlineWeightAlpha);
 
     const candidateMetrics = {
       windowLabel: window.label || window.id,
@@ -191,6 +204,7 @@ function evaluateUsage(
       remainingWeekPct,
       hoursUntilReset,
       hasPaceHeadroom,
+      isDrainWindow,
       burnUrgency,
       paceMargin,
     };
@@ -223,7 +237,9 @@ function evaluateUsage(
     burnUrgency: binding.burnUrgency,
     paceMargin: binding.paceMargin,
     reason: binding.hasPaceHeadroom
-      ? `${binding.windowLabel} ${binding.remainingPct.toFixed(1)}% left >= ${binding.remainingWeekPct.toFixed(1)}% week left (headroom, urgency ${binding.burnUrgency.toFixed(2)}%/h)`
+      ? binding.isDrainWindow && binding.paceMargin < settings.paceBufferPct
+        ? `${binding.windowLabel} ${binding.remainingPct.toFixed(1)}% left (resets in ${binding.hoursUntilReset.toFixed(1)}h <= ${settings.drainHours}h drain window)`
+        : `${binding.windowLabel} ${binding.remainingPct.toFixed(1)}% left >= ${binding.remainingWeekPct.toFixed(1)}% week left (headroom, score ${binding.burnUrgency.toFixed(3)})`
       : `${binding.windowLabel} ${binding.remainingPct.toFixed(1)}% left < ${binding.remainingWeekPct.toFixed(1)}% week left (over-pace)`,
   };
 }
@@ -481,9 +497,11 @@ export function routeForCategory(options: RouteOptions): RouteDecision {
     return buildRoutedResult(mainResult.chosen, categoryRule.name, categorySource, evaluations, label);
   }
 
+  const overtakeMode = resolveOvertakeMode(settings);
+
   // Main tier had eligible models, all over-pace.
   if (mainResult) {
-    if (!settings.allowLowerModelOvertake) {
+    if (overtakeMode === "off") {
       return buildRoutedResult(
         mainResult.chosen,
         categoryRule.name,
@@ -493,7 +511,20 @@ export function routeForCategory(options: RouteOptions): RouteDecision {
       );
     }
 
-    // allowLowerModelOvertake === true: check fallback headroom first (if enabled), then best pace margin across main + fallback.
+    if (overtakeMode === "main") {
+      const balanced = selectWithinTier(mainGroups, true);
+      if (balanced) {
+        return buildRoutedResult(
+          balanced.chosen,
+          categoryRule.name,
+          categorySource,
+          evaluations,
+          `[${categoryRule.name}] all main models over-pace; balancing within main list`,
+        );
+      }
+    }
+
+    // overtakeMode === "fallback": check fallback headroom first (if enabled), then best pace margin across main + fallback.
     const fallbackGroups = usesFallback ? evaluateSpecs(fallbackSpecs, "fallback") : [];
     const fallbackHeadroom = selectWithinTier(fallbackGroups, false);
     if (fallbackHeadroom && fallbackHeadroom.mode === "headroom") {
@@ -534,7 +565,7 @@ export function routeForCategory(options: RouteOptions): RouteDecision {
   }
 
   const fallbackGroups = evaluateSpecs(fallbackSpecs, "fallback");
-  const fallbackResult = selectWithinTier(fallbackGroups, settings.allowLowerModelOvertake);
+  const fallbackResult = selectWithinTier(fallbackGroups, overtakeMode !== "off");
   if (fallbackResult) {
     return buildRoutedResult(
       fallbackResult.chosen,

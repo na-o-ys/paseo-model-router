@@ -20,8 +20,10 @@ import { Pressable, Text, View } from "react-native";
 import { listModelsRpc, liveStateRpc } from "../shared/contracts";
 import {
   MANUAL_CATEGORY_VALUE,
+  resolveOvertakeMode,
   routingSettings,
   type CategoryRule,
+  type OvertakeMode,
   type RoutingSettings,
   type WorkspaceRule,
 } from "../shared/settings";
@@ -105,6 +107,8 @@ export function RoutingSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const [thresholdModalOpen, setThresholdModalOpen] = useState(false);
   const [draftPaceBuffer, setDraftPaceBuffer] = useState("0");
   const [draftMinRemaining, setDraftMinRemaining] = useState("0");
+  const [draftDrainHours, setDraftDrainHours] = useState("24");
+  const [draftAlpha, setDraftAlpha] = useState("1.5");
 
   // OpenRouter self-managed weekly limit modal state
   const [orLimitModalOpen, setOrLimitModalOpen] = useState(false);
@@ -353,13 +357,23 @@ export function RoutingSettingsScreen({ theme, layout }: PluginSurfaceProps) {
             }
             disabled={settings.saving}
           />
-          <SettingsSwitch
-            label="Allow lower-model overtake"
-            hint="OFF (default): when all main models are over-pace, keep highest-priority usable model. ON: allow lower/fallback models with better pace headroom to overtake."
-            value={values.allowLowerModelOvertake}
-            onValueChange={(allowLowerModelOvertake) =>
-              void savePatch({ ...values, allowLowerModelOvertake })
-            }
+          <SettingsSelect
+            label="When all main models are over-pace"
+            hint="OFF: keep #1 main model. Main only: balance across main models without dropping to fallback. Include fallback: allow fallback models to overtake."
+            value={resolveOvertakeMode(values)}
+            options={[
+              { label: "OFF (keep highest priority)", value: "off" },
+              { label: "Main only (balance within main)", value: "main" },
+              { label: "Include fallback (allow fallback overtake)", value: "fallback" },
+            ]}
+            onValueChange={(mode) => {
+              const nextMode = mode as OvertakeMode;
+              void savePatch({
+                ...values,
+                overtakeMode: nextMode,
+                allowLowerModelOvertake: nextMode === "fallback",
+              });
+            }}
             disabled={settings.saving}
           />
           <SettingsSwitch
@@ -372,12 +386,14 @@ export function RoutingSettingsScreen({ theme, layout }: PluginSurfaceProps) {
             disabled={settings.saving}
           />
           <SettingsAction
-            label="Pace & exhaustion thresholds"
-            hint={`Pace buffer: ${values.paceBufferPct}% · Min remaining: ${values.minRemainingPct}%`}
+            label="Pace, drain & deadline thresholds"
+            hint={`Buffer: ${values.paceBufferPct}% · Min: ${values.minRemainingPct}% · Drain: ${values.drainHours}h · α: ${values.deadlineWeightAlpha}`}
             actionLabel="Edit"
             onPress={() => {
               setDraftPaceBuffer(String(values.paceBufferPct));
               setDraftMinRemaining(String(values.minRemainingPct));
+              setDraftDrainHours(String(values.drainHours));
+              setDraftAlpha(String(values.deadlineWeightAlpha));
               setThresholdModalOpen(true);
             }}
           />
@@ -805,7 +821,7 @@ export function RoutingSettingsScreen({ theme, layout }: PluginSurfaceProps) {
 
       {/* Thresholds Modal */}
       <Modal
-        title="Pace & Exhaustion Thresholds"
+        title="Pace, Drain & Deadline Thresholds"
         open={thresholdModalOpen}
         onOpenChange={setThresholdModalOpen}
       >
@@ -833,8 +849,30 @@ export function RoutingSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                 style={inputStyle}
               />
             </View>
+            <View style={{ gap: 4 }}>
+              <Text style={mutedStyle}>
+                Pre-reset drain window (hours, 0-168): do not conserve quota resetting within N hours
+              </Text>
+              <TextInput
+                value={draftDrainHours}
+                onChangeText={setDraftDrainHours}
+                keyboardType="numeric"
+                style={inputStyle}
+              />
+            </View>
+            <View style={{ gap: 4 }}>
+              <Text style={mutedStyle}>
+                Deadline weight α (0-5): same-model multi-account score = remainingPct / hours^α
+              </Text>
+              <TextInput
+                value={draftAlpha}
+                onChangeText={setDraftAlpha}
+                keyboardType="numeric"
+                style={inputStyle}
+              />
+            </View>
             <Text style={textStyle}>
-              Default is 0% pace buffer and 0% min remaining (strict exhaustion at 0%).
+              Defaults: buffer 0%, min remaining 0%, drain 24h, α 1.5.
             </Text>
             <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
               <ActionChip
@@ -850,9 +888,17 @@ export function RoutingSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                     0,
                     Math.min(50, Number(draftMinRemaining) || 0),
                   );
+                  const parsedDrain = Number(draftDrainHours);
+                  const drainHours = Number.isFinite(parsedDrain)
+                    ? Math.max(0, Math.min(168, parsedDrain))
+                    : 24;
+                  const parsedAlpha = Number(draftAlpha);
+                  const deadlineWeightAlpha = Number.isFinite(parsedAlpha)
+                    ? Math.max(0, Math.min(5, parsedAlpha))
+                    : 1.5;
                   setThresholdModalOpen(false);
                   await savePatch(
-                    { ...values, paceBufferPct, minRemainingPct },
+                    { ...values, paceBufferPct, minRemainingPct, drainHours, deadlineWeightAlpha },
                     "Saved thresholds",
                   );
                 }}

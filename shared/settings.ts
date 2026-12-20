@@ -27,12 +27,18 @@ export const openRouterWeeklyLimitSchema = z.object({
   anchorTotalUsageUsd: z.number().min(0).nullable().default(null),
 });
 
+export const overtakeModeSchema = z.enum(["off", "main", "fallback"]);
+export type OvertakeMode = z.infer<typeof overtakeModeSchema>;
+
 export const routingSettingsSchema = z.object({
   enabled: z.boolean().default(true),
   defaultCategory: z.string().nullable().default(null),
   allowLowerModelOvertake: z.boolean().default(false),
+  overtakeMode: overtakeModeSchema.optional(),
   paceBufferPct: z.number().min(0).max(50).default(0),
   minRemainingPct: z.number().min(0).max(50).default(0),
+  drainHours: z.number().min(0).max(168).default(24),
+  deadlineWeightAlpha: z.number().min(0).max(5).default(1.5),
   probeExternalHealth: z.boolean().default(true),
   openRouterWeeklyLimit: openRouterWeeklyLimitSchema.default(() => ({
     enabled: false,
@@ -45,6 +51,11 @@ export const routingSettingsSchema = z.object({
   fallback: z.array(z.string().min(1)).default([]),
   workspaceRules: z.array(workspaceRuleSchema).default([]),
 });
+
+export function resolveOvertakeMode(settings: RoutingSettings): OvertakeMode {
+  if (settings.overtakeMode) return settings.overtakeMode;
+  return settings.allowLowerModelOvertake ? "fallback" : "off";
+}
 
 export type OpenRouterWeeklyLimitSettings = z.infer<typeof openRouterWeeklyLimitSchema>;
 export type CategoryRule = z.infer<typeof categoryRuleSchema>;

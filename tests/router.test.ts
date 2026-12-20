@@ -552,4 +552,184 @@ describe("routeForCategory", () => {
     assert.equal(result.selected?.providerId, "antigravity");
     assert.equal(result.selected?.modelId, "claude-opus-5-5");
   });
+
+  it("balances within main models without dropping to fallback when overtakeMode is 'main'", () => {
+    const settings = makeSettings({ overtakeMode: "main" });
+    const candidates: Record<string, ProviderModelCandidate[]> = {
+      "gpt-6.3-astra": [
+        makeCandidate({
+          providerId: "codex",
+          modelId: "gpt-6.3-astra",
+          usage: {
+            sourceId: "codex",
+            displayName: "Codex",
+            status: "available",
+            windows: [
+              { id: "weekly", label: "Weekly", remainingPct: 40, resetsAt: isoOffset(5 * DAY_MS), durationSeconds: WEEK_SEC },
+            ],
+            balances: [],
+          },
+        }),
+      ],
+      "gemini-4-neon": [
+        makeCandidate({
+          providerId: "antigravity",
+          modelId: "gemini-4-neon",
+          usage: {
+            sourceId: "antigravity",
+            displayName: "Antigravity",
+            status: "available",
+            windows: [
+              { id: "gemini-weekly", label: "Gemini · Weekly", remainingPct: 60, resetsAt: isoOffset(5 * DAY_MS), durationSeconds: WEEK_SEC },
+            ],
+            balances: [],
+          },
+        }),
+      ],
+      // Fallback has plenty of headroom, but overtakeMode='main' must NOT drop to fallback!
+      "claude-sonnet-5-5": [
+        makeCandidate({
+          providerId: "claude",
+          modelId: "claude-sonnet-5-5",
+          usage: {
+            sourceId: "claude",
+            displayName: "Claude",
+            status: "available",
+            windows: [
+              { id: "weekly", label: "Weekly", remainingPct: 95, resetsAt: isoOffset(1 * DAY_MS), durationSeconds: WEEK_SEC },
+            ],
+            balances: [],
+          },
+        }),
+      ],
+    };
+
+    const result = routeForCategory({
+      settings,
+      categoryName: "NN",
+      categorySource: "adhoc",
+      resolveCandidates: (spec) => candidates[spec] ?? [],
+      nowMs: NOW,
+    });
+
+    assert.equal(result.status, "routed");
+    assert.equal(result.selected?.providerId, "antigravity");
+    assert.equal(result.selected?.modelId, "gemini-4-neon");
+  });
+
+  it("treats quota resetting within drainHours as drain-eligible instead of conserving it", () => {
+    // 1st priority Astra has 8% left with 18h until reset (remainingWeekPct = 10.7% -> over-pace without drain).
+    // With drainHours=24, Astra is drained instead of escaping to Neon.
+    const candidates: Record<string, ProviderModelCandidate[]> = {
+      "gpt-6.3-astra": [
+        makeCandidate({
+          providerId: "codex",
+          modelId: "gpt-6.3-astra",
+          usage: {
+            sourceId: "codex",
+            displayName: "Codex",
+            status: "available",
+            windows: [
+              { id: "weekly", label: "Weekly", remainingPct: 8, resetsAt: isoOffset(18 * HOUR_MS), durationSeconds: WEEK_SEC },
+            ],
+            balances: [],
+          },
+        }),
+      ],
+      "gemini-4-neon": [
+        makeCandidate({
+          providerId: "antigravity",
+          modelId: "gemini-4-neon",
+          usage: {
+            sourceId: "antigravity",
+            displayName: "Antigravity",
+            status: "available",
+            windows: [
+              { id: "gemini-weekly", label: "Gemini · Weekly", remainingPct: 80, resetsAt: isoOffset(4 * DAY_MS), durationSeconds: WEEK_SEC },
+            ],
+            balances: [],
+          },
+        }),
+      ],
+    };
+
+    const withDrain = routeForCategory({
+      settings: makeSettings({ drainHours: 24 }),
+      categoryName: "NN",
+      categorySource: "adhoc",
+      resolveCandidates: (spec) => candidates[spec] ?? [],
+      nowMs: NOW,
+    });
+    assert.equal(withDrain.status, "routed");
+    assert.equal(withDrain.selected?.modelId, "gpt-6.3-astra");
+
+    const withoutDrain = routeForCategory({
+      settings: makeSettings({ drainHours: 0 }),
+      categoryName: "NN",
+      categorySource: "adhoc",
+      resolveCandidates: (spec) => candidates[spec] ?? [],
+      nowMs: NOW,
+    });
+    assert.equal(withoutDrain.status, "routed");
+    assert.equal(withoutDrain.selected?.modelId, "gemini-4-neon");
+  });
+
+  it("weights imminent resets more strongly with deadlineWeightAlpha=1.5 vs 1.0", () => {
+    // Account A: 10% left, resets in 1 day (24h). Account B: 90% left, resets in 7 days (168h).
+    // Both have drain/headroom (A via drainHours=24, B via 90% vs 100% -> put B at 6d 90% so both have headroom).
+    const candidates: Record<string, ProviderModelCandidate[]> = {
+      "claude-opus-5-5": [
+        makeCandidate({
+          providerId: "claude-b",
+          baseProvider: "claude",
+          modelId: "claude-opus-5-5",
+          accountLabel: "b@example.com",
+          usage: {
+            sourceId: "claude",
+            displayName: "Claude (b@example.com)",
+            status: "available",
+            windows: [
+              { id: "weekly", label: "Weekly", remainingPct: 90, resetsAt: isoOffset(6 * DAY_MS), durationSeconds: WEEK_SEC },
+            ],
+            balances: [],
+          },
+        }),
+        makeCandidate({
+          providerId: "claude-a",
+          baseProvider: "claude",
+          modelId: "claude-opus-5-5",
+          accountLabel: "a@example.com",
+          usage: {
+            sourceId: "claude",
+            displayName: "Claude (a@example.com)",
+            status: "available",
+            windows: [
+              { id: "weekly", label: "Weekly", remainingPct: 10, resetsAt: isoOffset(1 * DAY_MS), durationSeconds: WEEK_SEC },
+            ],
+            balances: [],
+          },
+        }),
+      ],
+    };
+
+    const withAlpha15 = routeForCategory({
+      settings: makeSettings({ drainHours: 24, deadlineWeightAlpha: 1.5 }),
+      categoryName: "UI",
+      categorySource: "adhoc",
+      resolveCandidates: (spec) => candidates[spec] ?? [],
+      nowMs: NOW,
+    });
+    assert.equal(withAlpha15.status, "routed");
+    assert.equal(withAlpha15.selected?.providerId, "claude-a");
+
+    const withAlpha10 = routeForCategory({
+      settings: makeSettings({ drainHours: 24, deadlineWeightAlpha: 1.0 }),
+      categoryName: "UI",
+      categorySource: "adhoc",
+      resolveCandidates: (spec) => candidates[spec] ?? [],
+      nowMs: NOW,
+    });
+    assert.equal(withAlpha10.status, "routed");
+    assert.equal(withAlpha10.selected?.providerId, "claude-b");
+  });
 });
