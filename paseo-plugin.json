@@ -1,0 +1,9 @@
+{
+  "id": "paseo-model-router",
+  "name": "Model Router",
+  "description": "Automatically routes new Paseo agents across models and accounts based on task category, priority, weekly quota pace, and provider health.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.6"
+  }
+}
