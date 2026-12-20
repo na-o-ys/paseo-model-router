@@ -138,17 +138,18 @@ export function ComposerRouteControl() {
       if (entry.status === "routed" && entry.modelId) {
         const providerText = entry.providerLabel || entry.providerId || "";
         const modelText = entry.modelName || entry.modelId;
-        const acct = entry.accountLabel ? ` (${entry.accountLabel})` : "";
+        const acct = entry.accountLabel ? ` · ${entry.accountLabel}` : "";
+        const meta = providerText ? ` (${providerText}${acct})` : acct ? ` (${acct.slice(3)})` : "";
         map.set(entry.category.toLowerCase(), {
           status: entry.status,
           shortTarget: modelText,
-          fullTarget: `${providerText ? `${providerText} · ` : ""}${modelText}${acct}`,
+          fullTarget: `→ ${modelText}${meta}`,
         });
       } else if (entry.status === "blocked") {
         map.set(entry.category.toLowerCase(), {
           status: "blocked",
           shortTarget: "不可",
-          fullTarget: "利用不可（全候補停止）",
+          fullTarget: "× 利用不可（全候補停止）",
         });
       }
     }
@@ -219,8 +220,8 @@ export function ComposerRouteControl() {
     const defaultPreview = defaultCat ? previewByCategory.get(defaultCat.toLowerCase()) : undefined;
     const defaultLabel = defaultCat
       ? defaultPreview
-        ? `今: ${defaultPreview.fullTarget}（既定: ${defaultCat} / WSルール優先）`
-        : `WSルール / 既定: ${defaultCat}`
+        ? `${defaultPreview.fullTarget} · 既定 ${defaultCat}`
+        : `WSルール / 既定 ${defaultCat}`
       : "WSルールのみ（既定なし）";
     return [
       {
@@ -230,7 +231,6 @@ export function ComposerRouteControl() {
       },
       ...readyValues.categories.map((cat) => {
         const preview = previewByCategory.get(cat.name.toLowerCase());
-        const nowText = preview ? `今: ${preview.fullTarget}` : null;
         const baseDesc =
           cat.description ||
           (cat.useFallback
@@ -239,7 +239,7 @@ export function ComposerRouteControl() {
         return {
           value: `category:${cat.name}`,
           label: cat.name,
-          description: nowText ? `${nowText} — ${baseDesc}` : baseDesc,
+          description: preview ? `${preview.fullTarget} · ${baseDesc}` : baseDesc,
         };
       }),
       {
