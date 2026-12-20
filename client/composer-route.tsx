@@ -143,13 +143,13 @@ export function ComposerRouteControl() {
         map.set(entry.category.toLowerCase(), {
           status: entry.status,
           shortTarget: modelText,
-          fullTarget: `→ ${modelText}${meta}`,
+          fullTarget: `${modelText}${meta}`,
         });
       } else if (entry.status === "blocked") {
         map.set(entry.category.toLowerCase(), {
           status: "blocked",
-          shortTarget: "不可",
-          fullTarget: "× 利用不可（全候補停止）",
+          shortTarget: "利用不可",
+          fullTarget: "利用不可（全候補停止）",
         });
       }
     }
@@ -226,7 +226,7 @@ export function ComposerRouteControl() {
     return [
       {
         value: "auto",
-        label: isAgentContext ? "Auto (再評価)" : "Auto",
+        label: "Auto",
         description: defaultLabel,
       },
       ...readyValues.categories.map((cat) => {
@@ -234,8 +234,8 @@ export function ComposerRouteControl() {
         const baseDesc =
           cat.description ||
           (cat.useFallback
-            ? `${cat.models.join(" → ")} → fallback`
-            : `${cat.models.join(" → ")} (fallbackなし)`);
+            ? `${cat.models.join(" / ")} / fallback`
+            : `${cat.models.join(" / ")} (fallbackなし)`);
         return {
           value: `category:${cat.name}`,
           label: cat.name,
@@ -280,16 +280,16 @@ export function ComposerRouteControl() {
 
   const title =
     intent?.mode === "manual"
-      ? "Route: Manual"
+      ? "Manual"
       : intent?.mode === "category" && intent.category
         ? isDraftContext && activePreview
-          ? `Route: ${intent.category} → ${activePreview.shortTarget}`
-          : `Route: ${intent.category}`
+          ? `${intent.category} · ${activePreview.shortTarget}`
+          : intent.category
         : decisionMeta?.category && isAgentContext
-          ? `Route: ${decisionMeta.category}`
+          ? decisionMeta.category
           : isDraftContext && activePreview
-            ? `Route: Auto → ${activePreview.shortTarget}`
-            : "Route: Auto";
+            ? `Auto · ${activePreview.shortTarget}`
+            : "Auto";
 
   return (
     <Select
