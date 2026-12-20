@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 import type { OpenRouterWeeklyLimitSettings } from "../shared/settings";
 import type { AccountUsageSnapshot, ProviderModelCandidate } from "../shared/types";
 import type { ExternalHealthChecker, ExternalHealthResult } from "./health";

@@ -1,6 +1,11 @@
-import type { PaseoApi } from "@getpaseo/client";
-import type { PluginNotifications, PluginSettings } from "@getpaseo/plugin/server";
+import type {
+  PluginHandlerContext,
+  PluginNotifications,
+  PluginSettings,
+} from "@getpaseo/plugin/server";
 import { defineAgentTool } from "@getpaseo/plugin/server";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 import { z } from "zod";
 import type { RoutingSettings, routingSettingsSchema } from "../shared/settings";
 import {

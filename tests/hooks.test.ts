@@ -3,7 +3,9 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 import type { PluginNotifications, PluginSettings } from "@getpaseo/plugin/server";
 import { routingSettingsSchema, type RoutingSettings } from "../shared/settings";
 import {
