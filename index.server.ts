@@ -141,6 +141,7 @@ export default function contribute(server: PluginServerContext) {
         ...(decision.selected
           ? {
               providerId: decision.selected.providerId,
+              providerLabel: decision.selected.providerLabel,
               modelId: decision.selected.modelId,
               modelName: decision.selected.modelName,
               ...(decision.selected.accountLabel

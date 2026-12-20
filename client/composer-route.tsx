@@ -16,9 +16,10 @@ import {
   Select,
   useToast,
 } from "@getpaseo/plugin/client/ui";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { previewRouteRpc } from "../shared/contracts";
+import { liveStateRpc, previewRouteRpc } from "../shared/contracts";
 import { routingSettings } from "../shared/settings";
 import {
   ROUTER_METADATA_KEY,
@@ -102,6 +103,7 @@ export function ComposerRouteControl() {
   const composer = useComposer();
   const settings = useSettings(routingSettings);
   const previewRoute = useRpc(previewRouteRpc);
+  const fetchLiveState = useRpc(liveStateRpc);
   const toast = useToast();
 
   const baselineRef = useRef<{ provider: string | null; model: string | null } | null>(null);
@@ -114,6 +116,44 @@ export function ComposerRouteControl() {
   const isRouterEnabled = Boolean(
     readyValues && readyValues.enabled && readyValues.categories.length > 0,
   );
+
+  const livePreviewsQuery = useQuery({
+    queryKey: ["model-router", "composer-previews"],
+    queryFn: () => fetchLiveState({ refreshHealth: false }),
+    enabled: isRouterEnabled && (isDraftContext || isAgentContext),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+
+  const previewByCategory = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        status: "routed" | "bypass" | "blocked";
+        shortTarget: string;
+        fullTarget: string;
+      }
+    >();
+    for (const entry of livePreviewsQuery.data?.categoryPreviews ?? []) {
+      if (entry.status === "routed" && entry.modelId) {
+        const providerText = entry.providerLabel || entry.providerId || "";
+        const modelText = entry.modelName || entry.modelId;
+        const acct = entry.accountLabel ? ` (${entry.accountLabel})` : "";
+        map.set(entry.category.toLowerCase(), {
+          status: entry.status,
+          shortTarget: modelText,
+          fullTarget: `${providerText ? `${providerText} · ` : ""}${modelText}${acct}`,
+        });
+      } else if (entry.status === "blocked") {
+        map.set(entry.category.toLowerCase(), {
+          status: "blocked",
+          shortTarget: "不可",
+          fullTarget: "利用不可（全候補停止）",
+        });
+      }
+    }
+    return map;
+  }, [livePreviewsQuery.data]);
 
   // Draft / new-workspace: initialize auto mode and detect manual picker edits.
   // Running agent: do not mutate metadata on mount, only clear stale suggestion if user already switched to it.
@@ -175,8 +215,12 @@ export function ComposerRouteControl() {
 
   const options = useMemo(() => {
     if (!readyValues) return [];
-    const defaultLabel = readyValues.defaultCategory
-      ? `WSルール / 既定: ${readyValues.defaultCategory}`
+    const defaultCat = readyValues.defaultCategory;
+    const defaultPreview = defaultCat ? previewByCategory.get(defaultCat.toLowerCase()) : undefined;
+    const defaultLabel = defaultCat
+      ? defaultPreview
+        ? `今: ${defaultPreview.fullTarget}（既定: ${defaultCat} / WSルール優先）`
+        : `WSルール / 既定: ${defaultCat}`
       : "WSルールのみ（既定なし）";
     return [
       {
@@ -184,15 +228,20 @@ export function ComposerRouteControl() {
         label: isAgentContext ? "Auto (再評価)" : "Auto",
         description: defaultLabel,
       },
-      ...readyValues.categories.map((cat) => ({
-        value: `category:${cat.name}`,
-        label: cat.name,
-        description:
+      ...readyValues.categories.map((cat) => {
+        const preview = previewByCategory.get(cat.name.toLowerCase());
+        const nowText = preview ? `今: ${preview.fullTarget}` : null;
+        const baseDesc =
           cat.description ||
           (cat.useFallback
             ? `${cat.models.join(" → ")} → fallback`
-            : `${cat.models.join(" → ")} (fallbackなし)`),
-      })),
+            : `${cat.models.join(" → ")} (fallbackなし)`);
+        return {
+          value: `category:${cat.name}`,
+          label: cat.name,
+          description: nowText ? `${nowText} — ${baseDesc}` : baseDesc,
+        };
+      }),
       {
         value: "manual",
         label: "Manual",
@@ -201,7 +250,7 @@ export function ComposerRouteControl() {
           : "振り分けに介入せず直接指定モデルを使う",
       },
     ];
-  }, [isAgentContext, readyValues]);
+  }, [isAgentContext, previewByCategory, readyValues]);
 
   if ((!isDraftContext && !isAgentContext) || !isRouterEnabled) {
     return null;
@@ -216,14 +265,31 @@ export function ComposerRouteControl() {
           ? `category:${decisionMeta.category}`
           : "auto";
 
+  const activeCategoryForTitle =
+    intent?.mode === "category" && intent.category
+      ? intent.category
+      : intent?.mode === "manual"
+        ? null
+        : isAgentContext && decisionMeta?.category
+          ? decisionMeta.category
+          : readyValues?.defaultCategory ?? null;
+
+  const activePreview = activeCategoryForTitle
+    ? previewByCategory.get(activeCategoryForTitle.toLowerCase())
+    : undefined;
+
   const title =
     intent?.mode === "manual"
       ? "Route: Manual"
       : intent?.mode === "category" && intent.category
-        ? `Route: ${intent.category}`
+        ? isDraftContext && activePreview
+          ? `Route: ${intent.category} → ${activePreview.shortTarget}`
+          : `Route: ${intent.category}`
         : decisionMeta?.category && isAgentContext
           ? `Route: ${decisionMeta.category}`
-          : "Route: Auto";
+          : isDraftContext && activePreview
+            ? `Route: Auto → ${activePreview.shortTarget}`
+            : "Route: Auto";
 
   return (
     <Select

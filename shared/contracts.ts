@@ -143,6 +143,7 @@ export const liveStateRpc = defineRpc({
         category: z.string(),
         status: z.enum(["routed", "bypass", "blocked"]),
         providerId: z.string().optional(),
+        providerLabel: z.string().optional(),
         modelId: z.string().optional(),
         modelName: z.string().optional(),
         accountLabel: z.string().optional(),
